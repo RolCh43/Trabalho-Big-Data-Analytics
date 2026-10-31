@@ -1,0 +1,8 @@
+
+metricas = [
+    genero =        SINESP
+    raca/cor =      SINESP
+    ano =           todas
+    estado/regiao = todas
+    faixa etaria =  DataSUS
+];

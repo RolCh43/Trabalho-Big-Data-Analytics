@@ -1,0 +1,33 @@
+# Dados brutos e processados (pesados e/ou de terceiros)
+data/
+
+# Segredos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Terraform: o state guarda senhas em texto puro
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+*.tfvars.json
+!terraform.tfvars.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Editor / sistema
+.vscode/
+.idea/
+.DS_Store
