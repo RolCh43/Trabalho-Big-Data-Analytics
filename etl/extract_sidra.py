@@ -13,13 +13,11 @@ r.raise_for_status()
 dados = r.json()
 OUT.write_text(json.dumps(dados, ensure_ascii=False), encoding="utf-8")
 
-# A 1ª linha da API é o cabeçalho (nomes das colunas), não um dado
 cab, linhas = dados[0], dados[1:]
 print("Linhas de dados:", len(linhas))
 print("Cabeçalho:", cab)
 print("Exemplo:", linhas[0])
 
-# Mostra as categorias distintas de cada dimensão (nome e código)
 for k, nome in cab.items():
     if k.endswith("N") and k.startswith("D"):
         cod = k[:-1] + "C"

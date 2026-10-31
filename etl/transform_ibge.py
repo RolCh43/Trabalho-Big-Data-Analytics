@@ -10,7 +10,6 @@ df = pd.DataFrame(dados[1:])
 df = df.rename(columns={
     "D1C": "uf_cod", "D4N": "raca_cor", "D6N": "idade_nome", "V": "valor",
 })[["uf_cod", "raca_cor", "idade_nome", "valor"]]
-# SIDRA: "-" = zero absoluto (não é dado faltante)
 df["valor"] = pd.to_numeric(df["valor"].replace("-", "0"), errors="raise")
 # print("Valores não numéricos (suprimidos):", int(df["valor"].isna().sum()))
 
@@ -23,12 +22,12 @@ def idade_simples(nome):
 
 df["idade"] = df["idade_nome"].map(idade_simples)
 
-# Mostra o que NÃO é idade simples, para a gente conhecer a tabela
+# Mostra o que NÃO é idade simples
 outros = sorted(df.loc[df.idade.isna(), "idade_nome"].unique())
 print("\nCategorias que não são idade simples:", len(outros))
 print(outros)
 
-# ---- VALIDAÇÃO: soma das idades simples == Total oficial ----
+# soma das idades simples == Total oficial
 total = (df[df.idade_nome == "Total"]
          .set_index(["uf_cod", "raca_cor"])["valor"])
 soma = (df[df.idade.notna()]
@@ -42,7 +41,7 @@ soma_raca = df[(df.idade_nome == "Total") & (df.raca_cor != "Total")]["valor"].s
 print("Mulheres no Brasil (Total):", int(tot_raca))
 print("Soma das 5 raças:", int(soma_raca))
 
-# ---- Saída final: UF x raça x faixa etária ----
+# saída final: UF x raça x faixa etária
 pop = df[df.idade.notna() & (df.raca_cor != "Total")].copy()
 pop["faixa_etaria"] = pd.cut(
     pop["idade"], [-1, 14, 24, 34, 44, 59, 200],
