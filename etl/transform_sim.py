@@ -1,52 +1,47 @@
-import pandas as pd
+import os
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent.parent / "data"
-NEEDED = ["DTOBITO", "SEXO", "RACACOR", "CAUSABAS", "CODMUNRES", "IDADE"]
-RACA = {"1": "Branca", "2": "Preta", "3": "Amarela", "4": "Parda", "5": "Indígena"}
-UFS = {"11","12","13","14","15","16","17","21","22","23","24","25","26","27",
-       "28","29","31","32","33","35","41","42","43","50","51","52","53"}
+import pandas as pd
+from dotenv import load_dotenv
+from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
 
-def idade_em_anos(s):
-    """IDADE do SIM: 1º dígito = unidade, resto = valor. Retorna anos (NaN se ignorada)."""
-    unidade = s.str[0]
-    valor = pd.to_numeric(s.str[1:], errors="coerce")
-    anos = pd.Series(pd.NA, index=s.index, dtype="Float64")
-    anos[unidade.isin(["1", "2", "3"])] = 0          # menos de 1 ano
-    anos[unidade == "4"] = valor[unidade == "4"]
-    anos[unidade == "5"] = 100 + valor[unidade == "5"]
-    return anos
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env", override=True)
+engine = create_engine(URL.create(
+    "postgresql+psycopg2", username=os.environ["DB_USER"],
+    password=os.environ["DB_PASSWORD"], host=os.environ["DB_HOST"],
+    port=int(os.environ["DB_PORT"]), database=os.environ["DB_NAME"],
+    query={"sslmode": os.environ.get("DB_SSLMODE", "require")}))
 
-partes, descartes = [], {"uf_invalida": 0, "idade_ignorada": 0}
+CHECKS = {
+"1. Óbitos no fato x na view (fora_da_view deve ser igual a ignorados)": """
+    SELECT f.ano, f.total AS no_fato, COALESCE(v.total,0) AS na_view,
+           f.total - COALESCE(v.total,0) AS fora_da_view,
+           COALESCE(i.ign,0) AS ignorados
+    FROM (SELECT ano, SUM(obitos) total FROM fato_obitos GROUP BY ano) f
+    LEFT JOIN (SELECT ano, SUM(obitos) total FROM vw_taxas GROUP BY ano) v USING (ano)
+    LEFT JOIN (SELECT ano, SUM(obitos) ign FROM fato_obitos
+               WHERE raca_cor = 'Ignorado' GROUP BY ano) i USING (ano)
+    ORDER BY ano""",
+"2. Óbitos sem população do mesmo ano/UF/raça/faixa, exceto Ignorado (esperado: 0)": """
+    SELECT COUNT(*) AS celulas FROM fato_obitos o
+    LEFT JOIN fato_populacao p USING (ano, uf_cod, raca_cor, faixa_etaria)
+    WHERE p.populacao IS NULL AND o.raca_cor <> 'Ignorado'""",
+"3. Células com óbitos > população (esperado: 0)": """
+    SELECT COUNT(*) AS celulas FROM vw_taxas WHERE obitos > populacao""",
+"4. Células sem óbito e células pequenas (1 a 4 óbitos), por ano": """
+    SELECT ano, COUNT(*) AS celulas,
+           COUNT(*) FILTER (WHERE obitos = 0) AS zero_obitos,
+           COUNT(*) FILTER (WHERE obitos BETWEEN 1 AND 4) AS pequenas
+    FROM vw_taxas GROUP BY ano ORDER BY ano""",
+"5. População 2022 das 5 raças (IBGE: 104.543.549)": """
+    SELECT SUM(populacao) AS total FROM fato_populacao WHERE ano = 2022""",
+"6. População feminina por ano e origem da estimativa (deve variar suavemente)": """
+    SELECT ano, fonte_pop, SUM(populacao) AS total
+    FROM fato_populacao GROUP BY ano, fonte_pop ORDER BY ano""",
+}
 
-for f in sorted((BASE / "sim").rglob("*.csv")):
-    with open(f, encoding="latin-1") as fh:
-        h = fh.readline()
-    sep = ";" if h.count(";") > h.count(",") else ","
-    for ch in pd.read_csv(f, sep=sep, usecols=NEEDED, dtype=str,
-                          chunksize=200_000, encoding="latin-1"):
-        ch = ch[(ch.SEXO == "2") & ch.CAUSABAS.str[:3].between("X85", "Y09")].copy()
-        ch["ano"] = ch.DTOBITO.str[-4:].astype(int)
-        ch["uf_cod"] = ch.CODMUNRES.str[:2]
-        ok_uf = ch.uf_cod.isin(UFS)
-        descartes["uf_invalida"] += int((~ok_uf).sum())
-        ch = ch[ok_uf]
-        ch["raca_cor"] = ch.RACACOR.map(RACA).fillna("Ignorado")
-        anos = idade_em_anos(ch.IDADE)
-        descartes["idade_ignorada"] += int(anos.isna().sum())
-        ch = ch[anos.notna()]
-        ch["faixa_etaria"] = pd.cut(anos[anos.notna()].astype(float),
-                                    [-1, 14, 24, 34, 44, 59, 200],
-                                    labels=["0-14","15-24","25-34","35-44","45-59","60+"])
-        partes.append(ch.groupby(["ano","uf_cod","raca_cor","faixa_etaria"],
-                                 observed=True).size().rename("obitos").reset_index())
-
-df = (pd.concat(partes)
-        .groupby(["ano","uf_cod","raca_cor","faixa_etaria"], observed=True)
-        .obitos.sum().reset_index())
-df.to_parquet(BASE / "sim_agregado.parquet")
-
-print("Descartados:", descartes)
-print("Linhas:", len(df))
-print(df.groupby("ano").obitos.sum())
-print(df.groupby(["ano", "raca_cor"]).obitos.sum().unstack())
+for titulo, sql in CHECKS.items():
+    print("\n" + titulo)
+    print(pd.read_sql(sql, engine).to_string(index=False))

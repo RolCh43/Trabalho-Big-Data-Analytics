@@ -12,17 +12,29 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=True)
 st.set_page_config(page_title="Letalidade de mulheres por raça/cor", layout="wide")
 
 CORES = {
-    "Negra": "#7B1FA2", "Não negra": "#78909C",
-    "Preta": "#4A148C", "Parda": "#9C27B0", "Branca": "#90A4AE",
+    "Negra": "#7B1FA2", "Não negra": "#78909C", "Branca/Amarela": "#90A4AE",
+    "Preta": "#4A148C", "Parda": "#9C27B0", "Branca": "#B0BEC5",
     "Amarela": "#FFB300", "Indígena": "#2E7D32",
 }
 FAIXAS = ["0-14", "15-24", "25-34", "35-44", "45-59", "60+"]
+# opção do usuário -> (coluna da view, grupo de referência da razão)
+AGRUPAMENTOS = {
+    "Negra × Não negra (padrão Atlas da Violência)": ("grupo", "Não negra"),
+    "Negra × Indígena × Branca/Amarela": ("grupo3", "Branca/Amarela"),
+    "5 categorias (IBGE)": ("raca_cor", "Branca"),
+}
 
 
-def conf(chave):
+def conf(chave, padrao=None):
+    """Lê do .env/ambiente (local) ou de st.secrets (Streamlit Cloud)."""
     if chave in os.environ:
         return os.environ[chave]
-    return st.secrets[chave]
+    try:
+        return st.secrets[chave]
+    except Exception:
+        if padrao is None:
+            raise
+        return padrao
 
 
 @st.cache_resource
@@ -31,7 +43,7 @@ def get_engine():
         "postgresql+psycopg2",
         username=conf("DB_USER"), password=conf("DB_PASSWORD"),
         host=conf("DB_HOST"), port=int(conf("DB_PORT")),
-        database=conf("DB_NAME"), query={"sslmode": "require"},
+        database=conf("DB_NAME"), query={"sslmode": conf("DB_SSLMODE", "require")},
     )
     return create_engine(url, pool_size=1, max_overflow=0, pool_pre_ping=True)
 
@@ -42,10 +54,14 @@ def carregar():
 
 
 df = carregar()
+# Compatibilidade: se o banco ainda foi carregado pelo load.py antigo (sem grupo3),
+# esconde a opção em vez de quebrar. Rode o load.py novo para habilitá-la.
+AGRUPAMENTOS = {k: v for k, v in AGRUPAMENTOS.items() if v[0] in df.columns}
 
 # ---------------- Filtros ----------------
 st.sidebar.header("Filtros")
-anos = st.sidebar.multiselect("Ano", sorted(df.ano.unique()), default=[2022])
+anos_disp = sorted(df.ano.unique().tolist())
+anos = st.sidebar.multiselect("Ano", anos_disp, default=[anos_disp[-1]])  # ano mais recente
 regioes = st.sidebar.multiselect(
     "Região", sorted(df.regiao.unique()), default=sorted(df.regiao.unique()))
 ufs_disp = sorted(df[df.regiao.isin(regioes)].uf_nome.unique())
@@ -59,12 +75,10 @@ st.sidebar.header("Visualização")
 m = st.sidebar.radio(
     "Métrica",
     ["Taxa por 100 mil", "Óbitos (contagem)", "Razão vs. grupo de referência"])
-agrup = st.sidebar.radio("Raça/cor nos gráficos",
-                         ["Negra × Não negra", "5 categorias (IBGE)"])
+agrup = st.sidebar.radio("Raça/cor nos gráficos", list(AGRUPAMENTOS))
 nivel = st.sidebar.radio("Detalhar por (drill-down)",
                          ["Região", "UF", "Faixa etária"])
-GCOL = "grupo" if agrup.startswith("Negra") else "raca_cor"
-REF = "Não negra" if GCOL == "grupo" else "Branca"
+GCOL, REF = AGRUPAMENTOS[agrup]
 
 
 def agrega(d, por):
@@ -89,41 +103,41 @@ def metrica(d, por, metrica_sel):
     return g.rename(columns={col: "valor"})[por + ["grupo", "valor"]]
 
 
+def taxa_de(d):
+    pop = d["populacao"].sum()
+    return d["obitos"].sum() / pop * 100_000 if pop > 0 else None
+
+
 base = df[df.regiao.isin(regioes) & df.uf_nome.isin(ufs)
           & df.faixa_etaria.isin(faixas) & df.raca_cor.isin(racas)]
 f = base[base.ano.isin(anos)]
 
 st.title("Homicídios de mulheres: disparidade entre negras e não negras")
 st.caption("ODS 5 e 18 · Fonte: SIM/DataSUS (óbitos por agressão, CID-10 X85-Y09) "
-           "e Censo 2022/IBGE (população)")
+           "e Censos 2010/2022 do IBGE (população)")
 
 if f.empty:
     st.warning("Nenhum dado para os filtros escolhidos.")
     st.stop()
 
-t = f.groupby("grupo")[["obitos", "populacao"]].sum()
+tn = taxa_de(f[f.grupo == "Negra"])
+tnn = taxa_de(f[f.grupo == "Não negra"])
+indig = f[f.raca_cor == "Indígena"]
+tind = taxa_de(indig)
+total = int(f["obitos"].sum())
+neg = int(f.loc[f.grupo == "Negra", "obitos"].sum())
 
-
-def taxa(grupo):
-    if grupo in t.index and t.loc[grupo, "populacao"] > 0:
-        return t.loc[grupo, "obitos"] / t.loc[grupo, "populacao"] * 100_000
-    return None
-
-
-tn, tnn = taxa("Negra"), taxa("Não negra")
-total = int(t["obitos"].sum())
-pct_neg = (t.loc["Negra", "obitos"] / total * 100) if "Negra" in t.index and total else None
-
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Taxa · mulheres negras (por 100 mil)",
-          f"{tn:.2f}" if tn is not None else "—")
-c2.metric("Taxa · mulheres não negras (por 100 mil)",
-          f"{tnn:.2f}" if tnn is not None else "—")
-c3.metric("Razão negra / não negra",
-          f"{tn / tnn:.2f}x" if tn is not None and tnn else "—")
-c4.metric("Óbitos no filtro", f"{total:,}".replace(",", "."))
-if pct_neg is not None:
-    c4.caption(f"{pct_neg:.0f}% são de mulheres negras")
+c1, c2, c3, c4, c5 = st.columns(5)
+c1.metric("Taxa · mulheres negras (por 100 mil)", f"{tn:.2f}" if tn is not None else "—")
+c2.metric("Taxa · mulheres não negras (por 100 mil)", f"{tnn:.2f}" if tnn is not None else "—")
+c3.metric("Razão negra / não negra", f"{tn / tnn:.2f}x" if tn is not None and tnn else "—")
+c4.metric("Taxa · mulheres indígenas (por 100 mil)", f"{tind:.2f}" if tind is not None else "—")
+if tind is not None and indig["obitos"].sum() < 20:
+    c4.caption(f"⚠ só {int(indig['obitos'].sum())} óbitos: taxa instável; "
+               "selecione mais anos ou uma região inteira")
+c5.metric("Óbitos no filtro", f"{total:,}".replace(",", "."))
+if total:
+    c5.caption(f"{neg / total * 100:.0f}% são de mulheres negras")
 
 razao = m.startswith("Razão")
 rotulo = f"Razão vs. {REF}" if razao else m
@@ -160,8 +174,10 @@ with st.expander("Ver dados agregados"):
     st.dataframe(agrega(f, [col]))
 
 st.caption(
-    "KPIs usam sempre Negra (preta + parda) × Não negra (branca + amarela + indígena), "
-    "respeitando o filtro de Raça/cor. Limitações: homicídio de mulheres (X85-Y09) é uma "
-    "aproximação de feminicídio; as taxas usam a população do Censo 2022 em todos os "
-    "anos (2022 é o ano mais confiável); óbitos com raça/cor ignorada ou sem idade ficam "
-    "de fora; taxas brutas, sem padronização por idade.")
+    "KPIs: Negra = preta + parda; Não negra = branca + amarela + indígena (padrão IBGE/"
+    "Atlas da Violência); a taxa de indígenas aparece separada. Limitações: homicídio de "
+    "mulheres (X85-Y09) é uma aproximação de feminicídio; população estimada por "
+    "interpolação geométrica entre os Censos 2010 e 2022 (extrapolada após 2022); "
+    "óbitos com raça/cor ignorada ou sem idade ficam de fora; taxas brutas, sem "
+    "padronização por idade; no SIM a raça/cor é informada por terceiros, o que tende a "
+    "subcontar indígenas.")

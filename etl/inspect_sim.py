@@ -1,23 +1,19 @@
-import pandas as pd
 from pathlib import Path
 
-DATA = Path(__file__).resolve().parent.parent / "data" / "sim"
-NEEDED = ["DTOBITO", "SEXO", "RACACOR", "CAUSABAS", "CODMUNRES", "IDADE"]
+from sim_io import NEEDED, arquivos_sim, cabecalho, ler_chunks
 
-arquivos = sorted(DATA.rglob("*.csv"))
+DATA = Path(__file__).resolve().parent.parent / "data" / "sim"
+
+arquivos = arquivos_sim(DATA)
 print("Pasta:", DATA)
 print("Arquivos encontrados:", [a.name for a in arquivos] or "NENHUM")
 
 for f in arquivos:
     print("=" * 60, f.name)
-
-    with open(f, encoding="latin-1") as fh:
-        header = fh.readline()
-    sep = ";" if header.count(";") > header.count(",") else ","
-    cols = [c.strip('"') for c in header.strip().split(sep)]
-
+    sep, cols = cabecalho(f)
     faltando = [c for c in NEEDED if c not in cols]
-    print("Colunas totais:", len(cols), "| Faltando:", faltando or "nenhuma")
+    print("Separador:", repr(sep), "| Colunas totais:", len(cols),
+          "| Faltando:", faltando or "nenhuma")
     if faltando:
         continue
 
@@ -25,8 +21,7 @@ for f in arquivos:
     raca, anos = {}, {}
     amostra_data = None
 
-    for ch in pd.read_csv(f, sep=sep, usecols=NEEDED, dtype=str,
-                          chunksize=200_000, encoding="latin-1"):
+    for ch in ler_chunks(f):
         total += len(ch)
         mulher = ch[ch.SEXO == "2"]
         fem += len(mulher)
@@ -36,8 +31,8 @@ for f in arquivos:
             raca[k] = raca.get(k, 0) + v
         for k, v in ag.DTOBITO.str[-4:].value_counts().items():
             anos[k] = anos.get(k, 0) + v
-        if amostra_data is None and len(ag):
-            amostra_data = ag.DTOBITO.iloc[0]
+        if amostra_data is None and ag.DTOBITO.notna().any():
+            amostra_data = ag.DTOBITO.dropna().iloc[0]
 
     print("Linhas totais:", total)
     print("Mulheres:", fem)
